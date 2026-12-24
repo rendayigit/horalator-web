@@ -7,6 +7,8 @@ Enter a start and end time, and Horalator calculates breaks, net daily hours, we
 ## Features
 
 - Daily gross time, automatic break, net work time, and 8-hour target.
+- Any number of intermediate leave/return (in/out) entries during the day, added and removed dynamically. For example, 08:00–12:00 and 13:00–17:00 gives 9 hours gross, 1 hour break, and 8 hours net.
+- Breaks count as normal break only when the whole break falls inside the 11:30–14:00 workplace window. Breaks inside that window are compared with the statutory break entitlement for the day's span and the larger amount is deducted. Any break outside that window is deducted additionally, on top of the required break. For example, 08:00–17:00 with an 11:29–12:29 break gives 7 hours net. This window is a workplace policy; Turkish Labour Law No. 4857 Article 68 sets minimum rest durations by daily working time but does not itself prescribe a nationwide 11:30–14:00 window.
 - Quick-fill presets that learn frequently used start/end pairs for daily entry, plus a separate learned duration list for calendar entry dialogs.
 - Week-by-week calendar with month grouping, current-week highlighting, and totals.
 - Manual duration entry directly on the calendar for any day in the current week or any other date.

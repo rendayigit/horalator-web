@@ -27,6 +27,8 @@
   const MIN_FREQUENT_USES = 2;
   const MAX_VISIBLE_FREQUENT_PRESETS = 3;
   const MAX_STORED_FREQUENT_PRESETS = 8;
+  const BREAK_WINDOW_START = 11 * 60 + 30;
+  const BREAK_WINDOW_END = 14 * 60;
 
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -41,6 +43,8 @@
     editingDate: null,
     frequentPresets: [],
     frequentDurations: [],
+    breaks: [],
+    breakCounter: 0,
     calendarFilter: 'all',
     lastRenderDate: '',
     reminderTimer: null,
@@ -246,9 +250,13 @@
     };
   }
 
-  function calculateWork(start, end, dinnerSelected) {
+  function calculateWork(start, end, dinnerSelected, options = {}) {
     let total = end.adjusted - start.adjusted;
     if (total < 0) total += 24 * 60;
+    if (Number.isFinite(options.totalMinutes)) total = options.totalMinutes;
+    const approvedBreak = Math.max(0, Number(options.approvedBreak) || 0);
+    const outsideBreak = Math.max(0, Number(options.outsideBreak) || 0);
+    const actualBreak = approvedBreak + outsideBreak;
 
     let baseBreak;
     if (total < 4 * 60) baseBreak = 15;
@@ -258,17 +266,89 @@
 
     const dinnerEligible = end.adjusted >= 18 * 60;
     const dinnerExtra = dinnerSelected && dinnerEligible ? 30 : 0;
-    const breakMinutes = Math.min(90, baseBreak + dinnerExtra);
+    const requiredBreak = Math.min(90, baseBreak + dinnerExtra);
+    // Breaks inside 11:30–14:00 count toward the required break. Breaks outside
+    // that window are deducted on top of the required break.
+    const breakMinutes = Math.max(approvedBreak, requiredBreak) + outsideBreak;
     const net = Math.max(0, total - breakMinutes);
 
     return {
       total,
       baseBreak,
+      requiredBreak,
+      actualBreak,
+      approvedBreak,
+      outsideBreak,
+      shortfall: Math.max(0, requiredBreak - approvedBreak),
+      extraBreak: Math.max(0, approvedBreak - requiredBreak),
       breakMinutes,
       dinnerEligible,
       dinnerExtra,
       net
     };
+  }
+
+  function isBreakWithinWindow(outMinutes, inMinutes) {
+    return (
+      outMinutes >= BREAK_WINDOW_START &&
+      inMinutes <= BREAK_WINDOW_END &&
+      inMinutes >= outMinutes
+    );
+  }
+
+  function forwardMinutes(fromMinutes, toMinutes) {
+    let difference = toMinutes - fromMinutes;
+    if (difference < 0) difference += 24 * 60;
+    return difference;
+  }
+
+  function unwrapAfter(previousMinutes, minutes) {
+    let value = minutes;
+    while (value < previousMinutes) value += 24 * 60;
+    return value;
+  }
+
+  function buildDaySchedule(start, end, breakEntries) {
+    let cursor = start.adjusted;
+    let approvedBreak = 0;
+    let outsideBreak = 0;
+
+    for (const entry of breakEntries) {
+      const outAbsolute = unwrapAfter(cursor, entry.outMinutes);
+      if (outAbsolute <= cursor) return { error: 'sequence', rowId: entry.rowId };
+      const inAbsolute = unwrapAfter(outAbsolute, entry.inMinutes);
+      const duration = inAbsolute - outAbsolute;
+      if (isBreakWithinWindow(entry.outMinutes, entry.inMinutes)) approvedBreak += duration;
+      else outsideBreak += duration;
+      cursor = inAbsolute;
+    }
+
+    const endAbsolute = unwrapAfter(cursor, end.adjusted);
+    if (endAbsolute <= cursor) {
+      return breakEntries.length
+        ? { error: 'sequence', rowId: breakEntries[breakEntries.length - 1].rowId }
+        : { error: 'empty' };
+    }
+
+    const total = endAbsolute - start.adjusted;
+    if (total > 24 * 60) return { error: 'too-long' };
+
+    return {
+      total,
+      actualBreak: approvedBreak + outsideBreak,
+      approvedBreak,
+      outsideBreak,
+      breakCount: breakEntries.length
+    };
+  }
+
+  function escapeHtml(value) {
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   /* ---------- Data ---------- */
@@ -626,6 +706,150 @@
     if (dom.endTimeClear) dom.endTimeClear.hidden = !dom.endTime.value.trim();
   }
 
+  function renderBreakRows() {
+    if (!dom.breakList) return;
+    dom.breakList.innerHTML = state.breaks
+      .map((item, index) => {
+        const number = index + 1;
+        const outId = `breakOut${item.id}`;
+        const inId = `breakIn${item.id}`;
+        const removeLabel = `${number}. ara çıkışı kaldır`;
+        return `<div class="break-item" data-break-row="${item.id}">
+          <div class="break-item-head">
+            <span class="break-item-index">Ara çıkış ${number}</span>
+            <span class="break-item-duration is-empty" data-break-duration>—</span>
+            <button class="break-remove" type="button" data-remove-break="${item.id}" title="${removeLabel}" aria-label="${removeLabel}">
+              <svg class="icon" aria-hidden="true"><use href="#icon-x"/></svg>
+            </button>
+          </div>
+          <div class="break-times">
+            <div class="time-field">
+              <label class="time-field-main" for="${outId}">
+                <span class="time-field-body">
+                  <span class="time-label">Çıkış</span>
+                  <input class="time-input" id="${outId}" type="text" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="12:00" spellcheck="false" value="${escapeHtml(item.out)}" data-break-id="${item.id}" data-break-part="out">
+                </span>
+              </label>
+              <button class="field-clear" type="button" data-break-clear="out" title="Ara çıkış saatini temizle" aria-label="${number}. ara çıkış saatini temizle" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#icon-x"/></svg>
+              </button>
+            </div>
+            <span class="break-arrow" aria-hidden="true"><svg class="icon"><use href="#icon-arrow-right"/></svg></span>
+            <div class="time-field">
+              <label class="time-field-main" for="${inId}">
+                <span class="time-field-body">
+                  <span class="time-label">Tekrar giriş</span>
+                  <input class="time-input" id="${inId}" type="text" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="13:00" spellcheck="false" value="${escapeHtml(item.in)}" data-break-id="${item.id}" data-break-part="in">
+                </span>
+              </label>
+              <button class="field-clear" type="button" data-break-clear="in" title="Tekrar giriş saatini temizle" aria-label="${number}. tekrar giriş saatini temizle" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#icon-x"/></svg>
+              </button>
+            </div>
+          </div>
+          <p class="break-outside-note" data-break-outside hidden>11:30–14:00 dışında; bu süre ayrıca kesilir.</p>
+        </div>`;
+      })
+      .join('');
+
+    dom.breakEmpty.hidden = state.breaks.length > 0;
+    dom.breakPanel.classList.toggle('has-breaks', state.breaks.length > 0);
+  }
+
+  function addBreakRow() {
+    const id = ++state.breakCounter;
+    state.breaks.push({ id, out: '', in: '' });
+    renderBreakRows();
+    updateDaily();
+    const input = $(`[data-break-row="${id}"] [data-break-part="out"]`, dom.breakList);
+    if (input) input.focus();
+  }
+
+  function removeBreakRow(id) {
+    const index = state.breaks.findIndex((item) => item.id === id);
+    if (index < 0) return;
+    state.breaks.splice(index, 1);
+    renderBreakRows();
+    updateDaily();
+    const inputs = $$('[data-break-part="out"]', dom.breakList);
+    const target = inputs[Math.min(index, inputs.length - 1)] || dom.addBreakBtn;
+    if (target) target.focus();
+  }
+
+  function clearBreakRows() {
+    if (!state.breaks.length) return;
+    state.breaks = [];
+    renderBreakRows();
+  }
+
+  function validateBreaks() {
+    let error = '';
+    const entries = [];
+
+    state.breaks.forEach((item, index) => {
+      const rowEl = dom.breakList ? $(`[data-break-row="${item.id}"]`, dom.breakList) : null;
+      const outInput = rowEl ? $('[data-break-part="out"]', rowEl) : null;
+      const inInput = rowEl ? $('[data-break-part="in"]', rowEl) : null;
+      const outText = (item.out || '').trim();
+      const inText = (item.in || '').trim();
+      const outParsed = parseClock(outText);
+      const inParsed = parseClock(inText);
+      const empty = !outText && !inText;
+      const partial = !empty && (!outText || !inText);
+      const outInvalid = outText !== '' && !outParsed;
+      const inInvalid = inText !== '' && !inParsed;
+      const rowInvalid = outInvalid || inInvalid || partial;
+      const complete = Boolean(outParsed && inParsed);
+      const outsideWindow = complete && !isBreakWithinWindow(outParsed.minutes, inParsed.minutes);
+
+      [
+        [outInput, outInvalid || (partial && !outText)],
+        [inInput, inInvalid || (partial && !inText)]
+      ].forEach(([input, invalid]) => {
+        if (!input) return;
+        input.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+        const field = input.closest('.time-field');
+        if (field) field.classList.toggle('is-invalid', invalid);
+      });
+
+      if (rowEl) {
+        rowEl.classList.toggle('is-invalid', rowInvalid);
+        rowEl.classList.toggle('is-outside', outsideWindow);
+        const clearOut = $('[data-break-clear="out"]', rowEl);
+        const clearIn = $('[data-break-clear="in"]', rowEl);
+        if (clearOut) clearOut.hidden = !outText;
+        if (clearIn) clearIn.hidden = !inText;
+        const outsideNote = $('[data-break-outside]', rowEl);
+        if (outsideNote) outsideNote.hidden = !outsideWindow;
+      }
+
+      const durationEl = rowEl ? $('[data-break-duration]', rowEl) : null;
+      if (durationEl) {
+        durationEl.classList.toggle('is-outside', outsideWindow);
+        if (complete) {
+          durationEl.textContent = formatMinutes(forwardMinutes(outParsed.minutes, inParsed.minutes));
+          durationEl.classList.remove('is-empty');
+        } else {
+          durationEl.textContent = rowInvalid ? 'Eksik' : '—';
+          durationEl.classList.toggle('is-empty', !rowInvalid);
+        }
+      }
+
+      if (rowInvalid && !error) {
+        const number = index + 1;
+        error = partial
+          ? `${number}. ara çıkış için çıkış ve tekrar giriş saatlerini birlikte girin.`
+          : 'Geçerli bir saat girin. 24 saat biçimi: SS:DD (örn. 12:00).';
+      }
+
+      if (outParsed && inParsed) {
+        entries.push({ rowId: item.id, outMinutes: outParsed.minutes, inMinutes: inParsed.minutes });
+      }
+    });
+
+    return { entries, error };
+  }
+
   function updateDaily() {
     const startText = dom.startTime.value.trim();
     const endText = dom.endTime.value.trim();
@@ -645,13 +869,46 @@
       if (field) field.classList.toggle('is-invalid', invalid);
     });
 
+    const breakInfo = validateBreaks();
+    let schedule = null;
+    let scheduleError = '';
+    let calculation = null;
+
+    if (hasBoth && !startInvalid && !endInvalid && !breakInfo.error) {
+      schedule = buildDaySchedule(start, end, breakInfo.entries);
+      if (schedule.error) {
+        scheduleError = schedule.error;
+      } else {
+        calculation = calculateWork(start, end, dom.dinnerToggle.checked, {
+          totalMinutes: schedule.total,
+          approvedBreak: schedule.approvedBreak,
+          outsideBreak: schedule.outsideBreak
+        });
+      }
+    }
+
+    let breakPanelError = breakInfo.error;
+    if (!breakPanelError && schedule && schedule.error) {
+      if (schedule.error === 'sequence') {
+        breakPanelError = 'Ara çıkış saatleri giriş ve çıkış arasında sıralı olmalı.';
+        const rowEl = dom.breakList && schedule.rowId
+          ? $(`[data-break-row="${schedule.rowId}"]`, dom.breakList)
+          : null;
+        if (rowEl) {
+          rowEl.classList.add('is-invalid');
+          $$('input[data-break-part]', rowEl).forEach((input) => input.setAttribute('aria-invalid', 'true'));
+        }
+      } else if (schedule.error === 'too-long') {
+        breakPanelError = 'Toplam süre 24 saati aşamaz.';
+      }
+    }
+    if (dom.breakError) {
+      dom.breakError.hidden = !breakPanelError;
+      dom.breakError.textContent = breakPanelError || '';
+    }
+
     const dinnerEligible = Boolean(end && end.adjusted >= 18 * 60);
     if (!dinnerEligible) dom.dinnerToggle.checked = false;
-
-    let calculation = null;
-    if (hasBoth) {
-      calculation = calculateWork(start, end, dom.dinnerToggle.checked);
-    }
 
     dom.dinnerToggle.disabled = !dinnerEligible;
     dom.dinnerRow.classList.toggle('is-disabled', !dinnerEligible);
@@ -678,17 +935,35 @@
     if (!calculation || netMinutes <= 0) {
       dom.targetDelta.textContent = '—';
       dom.targetDelta.classList.remove('is-good', 'is-warn');
-      dom.statusChip.textContent = startInvalid || endInvalid ? 'Geçersiz saat' : hasBoth ? 'Süre yok' : 'Saat girin';
       dom.statusChip.dataset.state = 'empty';
       dom.resultNote.classList.remove('is-good');
+
+      let resultMessage;
       if (startInvalid || endInvalid) {
-        dom.resultNote.querySelector('span').textContent = 'Saatleri 24 saat biçiminde girin: SS:DD (örn. 17:30).';
+        dom.statusChip.textContent = 'Geçersiz saat';
+        resultMessage = 'Saatleri 24 saat biçiminde girin: SS:DD (örn. 17:30).';
+      } else if (breakInfo.error) {
+        dom.statusChip.textContent = 'Geçersiz saat';
+        resultMessage = breakInfo.error;
+      } else if (scheduleError === 'sequence') {
+        dom.statusChip.textContent = 'Saat sırası';
+        resultMessage = 'Ara çıkış saatleri giriş ve çıkış arasında sıralı olmalı.';
+      } else if (scheduleError === 'too-long') {
+        dom.statusChip.textContent = '24 saati aştı';
+        resultMessage = 'Toplam süre 24 saati aşamaz.';
+      } else if (scheduleError === 'empty') {
+        dom.statusChip.textContent = 'Süre yok';
+        resultMessage = 'Giriş ve çıkış saatleri geçerli bir süre oluşturmuyor.';
       } else {
-        dom.resultNote.querySelector('span').textContent = hasBoth
-          ? 'Giriş ve çıkış saatleri geçerli bir süre oluşturmuyor.'
+        dom.statusChip.textContent = hasBoth ? 'Süre yok' : 'Saat girin';
+        resultMessage = hasBoth
+          ? (breakInfo.entries.length
+            ? 'Giriş, çıkış ve ara çıkışlar geçerli bir net mesai oluşturmuyor.'
+            : 'Giriş ve çıkış saatleri geçerli bir süre oluşturmuyor.')
           : 'Sonuç, giriş ve çıkış saatleri girildiğinde güncellenir.';
       }
-      dom.breakDetail.textContent = 'Molalar çalışma süresine göre otomatik hesaplanır.';
+      dom.resultNote.querySelector('span').textContent = resultMessage;
+      dom.breakDetail.textContent = 'Molalar çalışma süresine ve ara çıkışlara göre hesaplanır.';
     } else {
       const difference = netMinutes - TARGET_MINUTES;
       if (difference > 0) {
@@ -717,16 +992,45 @@
         dom.resultNote.querySelector('span').textContent = 'Tam olarak 8 saatlik günlük hedefi tamamladınız.';
       }
 
-      const dinnerText = calculation.dinnerExtra ? ' + akşam yemeği 30 dk' : '';
-      dom.breakDetail.textContent = `Temel mola ${formatMinutes(calculation.baseBreak)}${dinnerText}.`;
+      if (breakInfo.entries.length > 0) {
+        let detail;
+        if (calculation.outsideBreak > 0) {
+          if (calculation.approvedBreak > 0) {
+            detail = `Pencere içi ${formatMinutes(calculation.approvedBreak)} · Pencere dışı ${formatMinutes(calculation.outsideBreak)} (ayrıca kesildi) · Yasal mola ${formatMinutes(calculation.requiredBreak)}`;
+          } else {
+            detail = `Ara çıkışlar ${formatMinutes(calculation.outsideBreak)} (pencere dışı, ayrıca kesildi) · Yasal mola ${formatMinutes(calculation.requiredBreak)}`;
+          }
+        } else {
+          detail = `Ara çıkışlar ${formatMinutes(calculation.approvedBreak)} · Yasal mola ${formatMinutes(calculation.requiredBreak)}`;
+          if (calculation.shortfall > 0) detail += ` · eksik ${formatMinutes(calculation.shortfall)} düşüldü`;
+          else if (calculation.extraBreak > 0) detail += ` · fazla ${formatMinutes(calculation.extraBreak)} düşüldü`;
+        }
+        if (calculation.dinnerExtra) detail += ' · akşam yemeği dahil';
+        dom.breakDetail.textContent = `${detail}.`;
+      } else {
+        const dinnerText = calculation.dinnerExtra ? ' + akşam yemeği 30 dk' : '';
+        dom.breakDetail.textContent = `Temel mola ${formatMinutes(calculation.baseBreak)}${dinnerText}.`;
+      }
     }
 
     dom.addToCalendarBtn.disabled = netMinutes <= 0;
 
-    let note = 'Hesaplama için iki saati de girin.';
+    let note = 'Hesaplama için giriş ve çıkış saatlerini girin.';
     let noteIsError = false;
     if (startInvalid || endInvalid) {
       note = 'Geçerli bir saat girin. 24 saat biçimi: SS:DD (örn. 17:30).';
+      noteIsError = true;
+    } else if (breakInfo.error) {
+      note = breakInfo.error;
+      noteIsError = true;
+    } else if (scheduleError === 'sequence') {
+      note = 'Ara çıkış saatleri giriş ve çıkış arasında sıralı olmalı.';
+      noteIsError = true;
+    } else if (scheduleError === 'too-long') {
+      note = 'Toplam süre 24 saati aşamaz.';
+      noteIsError = true;
+    } else if (scheduleError === 'empty') {
+      note = 'Giriş ve çıkış saatleri geçerli bir süre oluşturmuyor.';
       noteIsError = true;
     } else if (hasBoth && netMinutes <= 0) {
       note = 'Geçerli bir net mesai oluşmadı. Saatleri kontrol edin.';
@@ -735,9 +1039,18 @@
       const roundingNotes = [];
       if (start.roundedStart) roundingNotes.push('07:xx girişi 08:00 kabul edildi');
       if (end.roundedEnd) roundingNotes.push('17:xx çıkışı 17:00 kabul edildi');
-      note = roundingNotes.length
-        ? `${roundingNotes.join(' · ')}.`
-        : 'Hesaplama hazır. Takvime ekleyebilirsiniz.';
+      if (roundingNotes.length) {
+        note = `${roundingNotes.join(' · ')}.`;
+      } else if (breakInfo.entries.length > 0) {
+        const breakNote = calculation.outsideBreak > 0
+          ? ` · ${formatMinutes(calculation.outsideBreak)} pencere dışı kesinti`
+          : calculation.approvedBreak > 0
+            ? ` · toplam ${formatMinutes(calculation.approvedBreak)} mola`
+            : '';
+        note = `${breakInfo.entries.length} ara çıkış hesaplandı${breakNote}.`;
+      } else {
+        note = 'Hesaplama hazır. Takvime ekleyebilirsiniz.';
+      }
     }
     dom.calcNote.textContent = note;
     dom.calcNote.classList.toggle('is-error', noteIsError);
@@ -1861,6 +2174,11 @@
     dom.importFile = $('#importFile');
     dom.quickPresetChips = $('#quickPresetChips');
     dom.clearPresetsBtn = $('#clearPresetsBtn');
+    dom.breakPanel = $('#breakPanel');
+    dom.breakList = $('#breakList');
+    dom.breakEmpty = $('#breakEmpty');
+    dom.breakError = $('#breakError');
+    dom.addBreakBtn = $('#addBreakBtn');
     dom.remindersToggle = $('#remindersToggle');
     dom.reminderOptions = $('#reminderOptions');
     dom.reminderTime = $('#reminderTime');
@@ -1968,11 +2286,52 @@
       if (!button) return;
       dom.startTime.value = button.dataset.start;
       dom.endTime.value = button.dataset.end;
+      clearBreakRows();
       updateDaily();
       rememberTimes();
       dom.startTime.focus();
     });
     dom.clearPresetsBtn.addEventListener('click', clearFrequentPresets);
+
+    dom.addBreakBtn.addEventListener('click', addBreakRow);
+    dom.breakList.addEventListener('input', (event) => {
+      const input = event.target.closest('input[data-break-part]');
+      if (!input) return;
+      autoFormatTimeInput(event);
+      const item = state.breaks.find((entry) => entry.id === Number(input.dataset.breakId));
+      if (item) item[input.dataset.breakPart] = input.value;
+      updateDaily();
+    });
+    dom.breakList.addEventListener('focusout', (event) => {
+      const input = event.target.closest && event.target.closest('input[data-break-part]');
+      if (!input) return;
+      if (input.value.trim()) {
+        const formatted = formatTimeOfDay(input.value);
+        if (formatted) input.value = formatted;
+      }
+      const item = state.breaks.find((entry) => entry.id === Number(input.dataset.breakId));
+      if (item) item[input.dataset.breakPart] = input.value;
+      updateDaily();
+    });
+    dom.breakList.addEventListener('click', (event) => {
+      const clearButton = event.target.closest('[data-break-clear]');
+      if (clearButton) {
+        const row = clearButton.closest('[data-break-row]');
+        const part = clearButton.dataset.breakClear;
+        const input = row ? $(`[data-break-part="${part}"]`, row) : null;
+        if (!input) return;
+        input.value = '';
+        const item = state.breaks.find((entry) => entry.id === Number(row.dataset.breakRow));
+        if (item) item[part] = '';
+        updateDaily();
+        input.focus();
+        return;
+      }
+      const removeButton = event.target.closest('[data-remove-break]');
+      if (removeButton) {
+        removeBreakRow(Number(removeButton.dataset.removeBreak));
+      }
+    });
     [dom.clearDurationsBtn, dom.clearDurationsEditBtn].forEach((button) => {
       if (button) button.addEventListener('click', clearFrequentDurations);
     });
@@ -2187,6 +2546,7 @@
 
     setupEvents();
     updateTodayUi();
+    renderBreakRows();
     updateDaily();
     updateReminderUi();
     updatePermissionUi();

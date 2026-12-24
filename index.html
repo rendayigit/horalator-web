@@ -42,6 +42,7 @@
     <symbol id="icon-log-in" viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5M15 12H3"/></symbol>
     <symbol id="icon-log-out" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol>
     <symbol id="icon-utensils" viewBox="0 0 24 24"><path d="M3 2v7a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2V2M7 2v20M21 15V2a5 5 0 0 0-5 5v6a2 2 0 0 0 2 2h3zM21 15v7"/></symbol>
+    <symbol id="icon-coffee" viewBox="0 0 24 24"><path d="M17 8h1a4 4 0 1 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><path d="M6 2v2M10 2v2M14 2v2"/></symbol>
     <symbol id="icon-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></symbol>
     <symbol id="icon-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M19 12l-7 7-7-7"/></symbol>
     <symbol id="icon-chevron-right" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></symbol>
@@ -108,7 +109,7 @@
         <div class="page-head">
           <div class="page-head-copy">
             <h1 id="dailyTitle">Bugün kaç saat çalıştın?</h1>
-            <p class="lead">Giriş ve çıkış saatini gir; molaları ve net mesaiyi anında hesaplayalım.</p>
+            <p class="lead">Giriş, ara çıkış ve çıkış saatlerini gir; molaları ve net mesaiyi anında hesaplayalım.</p>
           </div>
           <div class="date-pill" id="todayPill">
             <svg class="icon" aria-hidden="true"><use href="#icon-calendar"/></svg>
@@ -159,6 +160,25 @@
                 <span class="preset-chips" id="quickPresetChips" aria-live="polite"></span>
                 <button class="preset-clear" type="button" id="clearPresetsBtn" title="Sık kullanılan saatleri temizle" hidden>Temizle</button>
               </div>
+
+              <section class="break-panel" id="breakPanel" aria-labelledby="breakPanelTitle">
+                <div class="break-panel-head">
+                  <div class="break-panel-title-wrap">
+                    <span class="break-panel-icon"><svg class="icon" aria-hidden="true"><use href="#icon-coffee"/></svg></span>
+                    <div class="break-panel-copy">
+                      <span class="break-panel-title" id="breakPanelTitle">Ara çıkışlar</span>
+                      <span class="break-panel-sub">Ara çıkışlar tamamen 11:30–14:00 içinde olmalı; dışı ayrıca kesilir</span>
+                    </div>
+                  </div>
+                  <button class="btn btn-secondary btn-sm break-add-btn" type="button" id="addBreakBtn">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>
+                    Ara çıkış ekle
+                  </button>
+                </div>
+                <div class="break-list" id="breakList" aria-live="polite"></div>
+                <p class="break-empty" id="breakEmpty">Ara çıkış yok; mesai tek aralık olarak hesaplanır.</p>
+                <p class="break-error" id="breakError" role="alert" hidden></p>
+              </section>
 
               <div class="toggle-row" id="dinnerRow">
                 <span class="toggle-icon"><svg class="icon" aria-hidden="true"><use href="#icon-utensils"/></svg></span>
@@ -270,6 +290,9 @@
           <ul>
             <li>Giriş saati 07:xx ise 08:00; çıkış saati 17:xx ise 17:00 olarak hesaplanır.</li>
             <li>Molalar: 4 saatten az 15 dk, 4–7:30 arası 30 dk, 7:30–11 arası 1 saat, 11 saat ve üzeri 1,5 saat.</li>
+            <li>Ara çıkış ekleyerek gün içinde birden fazla giriş/çıkış girebilirsiniz. Örnek: 08:00–12:00 ve 13:00–17:00 → 9 saat brüt, 1 saat mola, 8 saat net.</li>
+            <li>Ara çıkışların tamamı 11:30–14:00 arasında olmalıdır. Bu aralığın dışında kalan ara çıkış süresi yasal molaya ek olarak ayrıca kesilir.</li>
+            <li>11:30–14:00 içindeki ara çıkışlar yasal mola ile karşılaştırılır; büyük olan düşülür. Örnek: 08:00–17:00 ve 11:29–12:29 ara çıkışı → 9 saat brüt, 2 saat toplam kesinti, 7 saat net.</li>
             <li>Akşam yemeği molası 30 dk ekler; toplam mola 1,5 saatten fazla olamaz.</li>
             <li>Çıkış saati girişten küçükse gece vardiyası kabul edilir ve ertesi güne devam ettiği hesaplanır.</li>
           </ul>
